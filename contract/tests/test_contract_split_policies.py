@@ -141,16 +141,17 @@ class ContractLongerThanInsurancePeriodTest(TestCase):
             f"ccpd per policy mismatch; policies: {policy_summary}; ccpd: {ccpd_summary}"
         )
 
-    def _approve(self, code, extra_incomes=()):
+    def _approve(self, code, extra_incomes=(), date_to=None):
         """
         Creates, submits and approves a contract for the policy holder; each income of
-        `extra_incomes` adds one more contract detail for the same insuree.
+        `extra_incomes` adds one more contract detail for the same insuree. The contract
+        ends on `date_to`, by default the class's.
         """
         response = self.contract_service.create({
             "code": code,
             "policy_holder_id": str(self.policy_holder.id),
             "date_valid_from": self.date_from,
-            "date_valid_to": self.date_to,
+            "date_valid_to": date_to or self.date_to,
         })
         self.assertTrue(response["success"], response)
         contract = Contract.objects.get(id=response["data"]["id"])
@@ -212,6 +213,35 @@ class ContractLongerThanInsurancePeriodTest(TestCase):
             )
         )
         self.assertEqual(total, self.expected_amount + Decimal(3000 * self.rate / 100))
+
+    def test_shorter_contract_uses_only_the_policies_it_overlaps(self):
+        # OP-3374: the policies an earlier, longer contract created for the insuree are
+        # found again for a later contract, including those that start after it ends.
+        # Such a policy got a contribution plan detail running backwards (from its start
+        # date "to" the contract's end) with a zero amount.
+        self._approve("CSPLIT-LONG")
+        short_end = "2027-03-31"  # within the first insurance period
+        contract = self._approve("CSPLIT-SHORT", date_to=short_end)
+        ccpds = list(
+            ContractContributionPlanDetails.objects.filter(
+                contract_details__contract=contract, is_deleted=False
+            ).select_related("policy")
+        )
+        summary = [
+            (c.policy_id, str(c.policy.start_date), str(c.date_valid_from), str(c.date_valid_to), c.amount)
+            for c in ccpds
+        ]
+        self.assertTrue(ccpds, "no contribution plan detail")
+        for c in ccpds:
+            self.assertLessEqual(
+                str(c.policy.start_date), short_end,
+                f"policy {c.policy_id} starts after the contract ends; ccpd: {summary}"
+            )
+            self.assertLessEqual(c.date_valid_from, c.date_valid_to, f"inverted period; ccpd: {summary}")
+            self.assertGreater(c.amount, 0, f"zero amount; ccpd: {summary}")
+        self.assertEqual(
+            sum(c.amount for c in ccpds), self.expected_amount, f"amounts do not add up; ccpd: {summary}"
+        )
 
 
 class ContractOverThreeInsurancePeriodsTest(ContractLongerThanInsurancePeriodTest):
