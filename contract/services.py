@@ -907,7 +907,10 @@ class ContractContributionPlanDetails(object):
                 ),
                 product=product,
                 validity_to__isnull=True,
+                # the policies that overlap the contract period: one starting after the
+                # contract ends would get a period running backwards and no amount
                 expiry_date__gte=date_valid_from,
+                start_date__lt=date_valid_to,
             )
             .order_by("start_date")
             .distinct()
